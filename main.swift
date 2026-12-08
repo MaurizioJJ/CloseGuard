@@ -67,8 +67,11 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     MainActor.assumeIsolated { // the tap runs on the main run loop
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            log("tap disabled (\(type.rawValue)), re-enabling")
+            swallowNextUp = false // the matching mouse-up may be lost: never eat a later, unrelated one
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
         case .leftMouseDown:
+            swallowNextUp = false
             if let (button, name) = guardedCloseButton(at: event.location) {
                 swallowNextUp = true
                 DispatchQueue.main.async { confirm(button, name) }
@@ -228,13 +231,16 @@ struct SettingsView: View {
         item.menu = m
         startTap()
         // A login-item launch stays quiet; a manual launch shows the window.
-        if NSAppleEventManager.shared().currentAppleEvent?.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) == nil {
-            showSettings()
-        }
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let loginItem = event?.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil
+        log("launch: event=\(event.map { String(describing: $0.eventID) } ?? "none") loginItem=\(loginItem)")
+        if !loginItem { showSettings() }
     }
 
     // Opening CloseGuard again (Spotlight, Finder) shows the window, even if the menu bar hides the icon.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        let sender = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value
+        log("reopen from pid=\(sender.map(String.init) ?? "?") \(sender.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier } ?? "")")
         showSettings(); return false
     }
 
