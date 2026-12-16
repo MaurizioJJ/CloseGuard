@@ -32,6 +32,7 @@ log("start pid=\(getpid())")
 let systemWide = AXUIElementCreateSystemWide()
 _ = AXUIElementSetMessagingTimeout(systemWide, 0.3) // a hung app must not freeze every click
 var swallowNextUp = false
+var asking = false // a question is open: more clicks on close buttons must not queue more questions
 var tap: CFMachPort?
 
 // Returns the close button and app name if the click hits a protected app's close button.
@@ -49,7 +50,8 @@ var tap: CFMachPort?
     return (el, app.localizedName ?? id)
 }
 
-@MainActor func confirm(_ button: AXUIElement, _ appName: String) {
+@MainActor func confirm(_ button: AXUIElement, _ appName: String, at p: CGPoint) {
+    defer { asking = false }
     // Only the question comes to the front: hide the settings window, then give focus back.
     let previous = NSWorkspace.shared.frontmostApplication
     NSApp.windows.filter { $0.contentViewController is NSHostingController<SettingsView> }.forEach { $0.orderOut(nil) }
@@ -58,6 +60,15 @@ var tap: CFMachPort?
     alert.messageText = "Close this \(appName) window?"
     alert.addButton(withTitle: "Close")
     alert.addButton(withTitle: "Cancel")
+    // Show the question on the display of the click, not always on the main display.
+    // Event taps use top-left coordinates from the primary display; AppKit uses bottom-left.
+    let flipped = CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - p.y)
+    if let screen = NSScreen.screens.first(where: { NSMouseInRect(flipped, $0.frame, false) }) {
+        DispatchQueue.main.async { // runModal centers the alert on the main display first: move it after
+            let size = alert.window.frame.size, f = screen.visibleFrame
+            alert.window.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: f.midY + f.height / 6 - size.height / 2))
+        }
+    }
     let close = alert.runModal() == .alertFirstButtonReturn
     previous?.activate()
     if close { AXUIElementPerformAction(button, kAXPressAction as CFString) }
@@ -74,7 +85,8 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
             swallowNextUp = false
             if let (button, name) = guardedCloseButton(at: event.location) {
                 swallowNextUp = true
-                DispatchQueue.main.async { confirm(button, name) }
+                let p = event.location
+                if !asking { asking = true; DispatchQueue.main.async { confirm(button, name, at: p) } }
                 return nil
             }
         case .leftMouseUp where swallowNextUp:
@@ -213,6 +225,14 @@ struct SettingsView: View {
 
 // MARK: - App
 
+func processStart(_ pid: pid_t) -> Date? {
+    var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.size
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+    let t = info.kp_proc.p_starttime
+    return Date(timeIntervalSince1970: Double(t.tv_sec) + Double(t.tv_usec) / 1e6)
+}
+
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     lazy var window: NSWindow = {
@@ -230,11 +250,16 @@ struct SettingsView: View {
         m.addItem(withTitle: "Quit CloseGuard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = m
         startTap()
-        // A login-item launch stays quiet; a manual launch shows the window.
+        // A launch at login stays quiet; a manual launch shows the window.
+        // Login items no longer carry a "launched at login" flag, so also treat a start
+        // within 60 seconds of the Dock (which starts with the user session) as a login.
         let event = NSAppleEventManager.shared().currentAppleEvent
-        let loginItem = event?.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil
-        log("launch: event=\(event.map { String(describing: $0.eventID) } ?? "none") loginItem=\(loginItem)")
-        if !loginItem { showSettings() }
+        let sinceDock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first
+            .flatMap { processStart($0.processIdentifier) }.map { Date().timeIntervalSince($0) }
+        let atLogin = event?.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil || (sinceDock ?? .infinity) < 60
+        let needsSetup = Store.shared.bundleIDs.isEmpty
+        log("launch: event=\(event.map { String(describing: $0.eventID) } ?? "none") sinceDock=\(sinceDock.map { Int($0) }.map(String.init) ?? "?")s atLogin=\(atLogin)")
+        if !atLogin || needsSetup { showSettings() }
     }
 
     // Opening CloseGuard again (Spotlight, Finder) shows the window, even if the menu bar hides the icon.
