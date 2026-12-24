@@ -100,6 +100,12 @@ test("one question at a time") {
     answer(escape); sleep(1)
     return questions().isEmpty ? nil : "a second question was waiting"
 }
+test("second click asks about that window", ["windows=2"]) {
+    click(point("close", 1)); guard asked() else { return "no question" }
+    click(point("close", 0)); sleep(1); answer(enter)
+    guard wait(5, { open() == 1 }) else { return "\(open()) windows open instead of 1" }
+    return (state()["visible"] as? [Bool]) == [false, true] ? nil : "the wrong window closed"
+}
 test("option click closes all", ["windows=3"]) {
     click(point("close", 2), .maskAlternate); guard asked() else { return "no question" }
     answer(enter)
@@ -126,6 +132,14 @@ test("same desktop, full screen", ["fullscreen"], before: openSettings) {
     click(point("fake")); guard asked() else { return "no question on the desktop of the window" }
     sleep(2)
     return !questions().isEmpty && onScreen().contains { $0.pid == pid && $0.layer == 0 } ? nil : "macOS jumped to another desktop"
+}
+test("mouse answer stays on the desktop", ["fullscreen"], before: openSettings) {
+    guard wait(10, { state()["fullscreen"] as? Bool == true }) else { return "the test app did not go full screen" }
+    sleep(2)
+    let pid = state()["pid"] as? Int
+    click(point("fake")); guard asked(), let q = questions().first?.bounds else { return "no question on the desktop of the window" }
+    sleep(1); click(CGPoint(x: q.minX + q.width * 0.27, y: q.minY + q.height * 0.84)); sleep(2)
+    return questions().isEmpty && onScreen().contains { $0.pid == pid && $0.layer == 0 } ? nil : "macOS jumped to another desktop"
 }
 let display = sh(vdisplay, []); sleep(4)
 test("same desktop, second display", ["screen=1"]) {

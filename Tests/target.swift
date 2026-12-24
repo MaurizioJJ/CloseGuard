@@ -47,7 +47,7 @@ final class Target: NSObject, NSApplicationDelegate {
     }
     func save() {
         let s: [String: Any] = ["pid": Int(getpid()), "clicks": clicks, "delays": delays, "screens": NSScreen.screens.count,
-            "open": windows.filter(\.isVisible).count, "fullscreen": windows.contains { $0.styleMask.contains(.fullScreen) },
+            "open": windows.filter(\.isVisible).count, "visible": windows.map(\.isVisible), "fullscreen": windows.contains { $0.styleMask.contains(.fullScreen) },
             "close": windows.map { center($0.standardWindowButton(.closeButton)) },
             "plain": windows.map { w in center(w.contentView!.subviews.first { $0.identifier?.rawValue == "plain" }) },
             "fake": windows.map { w in center(w.contentView!.subviews.first { $0.identifier?.rawValue == "fake" }) }]

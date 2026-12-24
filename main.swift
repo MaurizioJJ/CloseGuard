@@ -39,10 +39,12 @@ struct CloseClick {
     let point: CGPoint // global, top-left origin
     let all: Bool // Option-click closes all windows of the app
     var name: String { app.localizedName ?? app.bundleIdentifier ?? "app" }
+    var question: String { all ? "Close all \(name) windows?" : "Close this \(name) window?" }
 }
 
 var held: CloseClick? // mouse is down on a guarded close button; the matching mouse-up is ours
-var question: NSWindow? // a question is open: more clicks on close buttons must not queue more questions
+var asking: CloseClick? // the window in question: a click on another close button changes it, never queues a second question
+var openAlert: NSAlert?
 var tap: CFMachPort?
 var tapSource: CFRunLoopSource?
 var clicksAtLastSeen: UInt32 = 0
@@ -75,37 +77,42 @@ func systemClicks() -> UInt32 { CGEventSource.counterForEventType(.combinedSessi
 
 // Shows the alert on the desktop of the click and returns true for the first button.
 // CloseGuard is never activated: macOS may refuse that (the keyboard would then stay with the app behind
-// the question), and it may jump to the desktop of the settings window. A non-activating panel takes
-// the keyboard, stays on this desktop (also a full-screen one), and leaves the user's app in front.
+// the question). A non-activating panel takes the keyboard and leaves the user's app in front.
 @MainActor func ask(_ alert: NSAlert, at p: CGPoint) -> Bool {
-    let window = alert.window
-    window.styleMask.insert(.nonactivatingPanel)
-    window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-    question = window
-    defer { question = nil }
+    // If CloseGuard does become active, macOS must not jump to the desktop of the settings window.
+    NSApp.windows.filter { $0.styleMask.contains(.titled) && !$0.isOnActiveSpace }.forEach { $0.orderOut(nil) }
+    alert.window.styleMask.insert(.nonactivatingPanel)
+    alert.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    openAlert = alert
+    defer { openAlert = nil }
     // runModal centers the alert on the main display first: move it once it is open.
-    // Event taps use top-left coordinates from the primary display; AppKit uses bottom-left.
-    let flipped = CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - p.y)
-    let screen = NSScreen.screens.first { NSMouseInRect(flipped, $0.frame, false) }
-    RunLoop.main.perform(inModes: [.modalPanel]) {
-        MainActor.assumeIsolated {
-            if let f = screen?.visibleFrame {
-                let size = window.frame.size
-                window.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: f.midY + f.height / 6 - size.height / 2))
-            }
-            window.orderFrontRegardless()
-            window.makeKey()
-        }
-    }
+    RunLoop.main.perform(inModes: [.modalPanel]) { MainActor.assumeIsolated { place(alert.window, at: p) } }
     return alert.runModal() == .alertFirstButtonReturn
 }
 
-@MainActor func confirm(_ click: CloseClick) {
+// Brings the window to the front on the display of the click.
+@MainActor func place(_ window: NSWindow, at p: CGPoint) {
+    // Event taps use top-left coordinates from the primary display; AppKit uses bottom-left.
+    let flipped = CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - p.y)
+    if let f = NSScreen.screens.first(where: { NSMouseInRect(flipped, $0.frame, false) })?.visibleFrame {
+        let size = window.frame.size
+        window.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: f.midY + f.height / 6 - size.height / 2))
+    }
+    window.orderFrontRegardless()
+    window.makeKey()
+}
+
+@MainActor func confirm() {
+    guard let first = asking else { return }
     let alert = NSAlert()
-    alert.messageText = click.all ? "Close all \(click.name) windows?" : "Close this \(click.name) window?"
+    alert.messageText = first.question
     alert.addButton(withTitle: "Close")
     alert.addButton(withTitle: "Cancel")
-    if ask(alert, at: click.point) { press(click) }
+    let close = ask(alert, at: first.point)
+    let click = asking ?? first // a later click on another close button may have replaced it
+    asking = nil
+    // Not on the main thread: a hung app would hold up every click.
+    if close { DispatchQueue.global(qos: .userInitiated).async { press(click) } }
 }
 
 func attribute(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -113,7 +120,7 @@ func attribute(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
     return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
 }
 
-@MainActor func press(_ click: CloseClick) {
+func press(_ click: CloseClick) {
     var buttons = [click.button]
     if click.all, let windows = attribute(AXUIElementCreateApplication(click.app.processIdentifier), kAXWindowsAttribute) as? [AXUIElement] {
         let all = windows.compactMap { attribute($0, kAXCloseButtonAttribute) }.map { $0 as! AXUIElement }
@@ -121,12 +128,16 @@ func attribute(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
     }
     // A slow app answers .cannotComplete although it closes (for example while it asks to save): not a failure.
     let results = buttons.map { AXUIElementPerformAction($0, kAXPressAction as CFString) }
-    guard results.contains(where: { $0 != .success && $0 != .cannotComplete }), !click.app.isTerminated else { return }
+    guard !results.contains(where: { $0 == .success || $0 == .cannotComplete }), !click.app.isTerminated else { return }
     log("close failed: \(results.map(\.rawValue))")
-    let alert = NSAlert()
-    alert.messageText = "\(click.name) did not close the window"
-    alert.informativeText = "Click its close button again, or press ⌘W."
-    _ = ask(alert, at: click.point)
+    RunLoop.main.perform(inModes: [.common]) {
+        MainActor.assumeIsolated {
+            let alert = NSAlert()
+            alert.messageText = "\(click.name) did not close the window"
+            alert.informativeText = "Click its close button again, or press ⌘W."
+            _ = ask(alert, at: click.point)
+        }
+    }
 }
 
 let callback: CGEventTapCallBack = { _, type, event, _ in
@@ -134,6 +145,7 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             log("tap disabled (\(type.rawValue)), re-enabling")
+            clicksAtLastSeen = systemClicks()
             held = nil // the matching mouse-up may be lost: never eat a later, unrelated one
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
         case .leftMouseDown:
@@ -146,9 +158,15 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
             // Like a normal button: moving off it before letting go cancels.
             // ponytail: fixed 10 pt radius around the press, read the button's frame if a bigger button needs it
             guard hypot(event.location.x - click.point.x, event.location.y - click.point.y) <= 10 else { return nil }
-            if let question { question.orderFrontRegardless(); question.makeKey(); return nil }
-            // Not DispatchQueue.main: a modal question inside a main-queue block stops that queue until it closes.
-            RunLoop.main.perform { MainActor.assumeIsolated { if question == nil { confirm(click) } } }
+            let first = asking == nil
+            asking = click
+            if first {
+                // Not DispatchQueue.main: a modal question inside a main-queue block stops that queue until it closes.
+                RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { confirm() } }
+            } else if let openAlert {
+                openAlert.messageText = click.question
+                place(openAlert.window, at: click.point)
+            }
             return nil
         default: break
         }
@@ -373,17 +391,17 @@ func processStart(_ pid: pid_t) -> Date? {
         if !trusted || deaf { removeTap() } // a tap without permission can block the mouse
         if trusted && tap == nil { addTap() }
         if let tap, !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) }
-        // After a deaf tap, only a click that arrives proves that the new one works.
-        if deaf { wasDeaf = true } else if clicksAtLastSeen != clicksAtCreation { wasDeaf = false }
-        let working = trusted && tap != nil && !refused && !wasDeaf
+        // One deaf spell can have an innocent cause (a stall, a locked screen): warn if a new tap is deaf too.
+        if deaf { deafTaps += 1 } else if clicksAtLastSeen != clicksAtCreation { deafTaps = 0 }
+        let working = trusted && tap != nil && !refused && deafTaps < 2
         if working != Store.shared.working || prompt {
-            log("working=\(working) trusted=\(trusted) tap=\(tap == nil ? "nil" : "ok") refused=\(refused) deaf=\(wasDeaf)")
+            log("working=\(working) trusted=\(trusted) tap=\(tap == nil ? "nil" : "ok") refused=\(refused) deaf=\(deafTaps)")
             Store.shared.working = working
             showStatus()
         }
     }
 
-    var wasDeaf = false
+    var deafTaps = 0
     var clicksAtCreation: UInt32 = 0
 
     func showStatus() {
