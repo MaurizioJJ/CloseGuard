@@ -38,10 +38,11 @@ grep -Eq 'working=false|trusted=false' "$log" && echo "PASS  no permission is no
 
 # Waits until CloseGuard says it works again, and says how long that took.
 works() {
-    for s in $(seq 60); do
-        grep 'working=' "$log" | tail -1 | grep -q 'working=true' && { echo "PASS  $1 (after $s s)"; return; }; sleep 1
+    for s in $(seq 20); do
+        grep 'working=' "$log" | tail -1 | grep -q 'working=true' && { echo "PASS  $1 (after $s s)"; return; }
+        "$work/driver" announce; sleep 1
     done
-    echo "FAIL  $1: not within 60 s"; bad=1; }
+    echo "FAIL  $1: not within 20 s, restarting it"; bad=1; start; }
 
 echo "== Permission given while it runs, like a new user does"
 grant $id 0 2; reload; works "starts by itself after permission"

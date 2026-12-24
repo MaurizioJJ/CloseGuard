@@ -1,6 +1,10 @@
 // Clicks like a person and checks what CloseGuard does. Usage: driver <Target.app> <CloseGuard pid> <vdisplay> [test name]
 import Cocoa
 
+if CommandLine.arguments.last == "announce" { // what System Settings does after a permission change
+    DistributedNotificationCenter.default().postNotificationName(.init("com.apple.accessibility.api"), object: nil, userInfo: nil, deliverImmediately: true)
+    exit(0)
+}
 let targetApp = CommandLine.arguments[1], guardPid = Int(CommandLine.arguments[2])!, vdisplay = CommandLine.arguments[3]
 let only = CommandLine.arguments.dropFirst(4).first
 let stateFile = NSTemporaryDirectory() + "target.json"
