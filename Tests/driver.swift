@@ -128,6 +128,7 @@ test("same desktop, full screen", ["fullscreen"], before: openSettings) {
     guard wait(10, { state()["fullscreen"] as? Bool == true }) else { return "the test app did not go full screen" }
     sleep(2)
     let pid = state()["pid"] as? Int
+    guard onScreen().contains(where: { $0.pid == pid && $0.layer == 0 }) else { return "TEST PROBLEM: the test app is not on this desktop" }
     click(point("fake")); guard asked() else { return "no question on the desktop of the window" }
     sleep(2)
     return !questions().isEmpty && onScreen().contains { $0.pid == pid && $0.layer == 0 } ? nil : "macOS jumped to another desktop"
@@ -136,6 +137,7 @@ test("mouse answer works, same desktop", ["fullscreen"], before: openSettings) {
     guard wait(10, { state()["fullscreen"] as? Bool == true }) else { return "the test app did not go full screen" }
     sleep(2)
     let pid = state()["pid"] as? Int
+    guard onScreen().contains(where: { $0.pid == pid && $0.layer == 0 }) else { return "TEST PROBLEM: the test app is not on this desktop" }
     for i in 1...5 {
         click(point("fake")); guard asked() else { return "no question, round \(i)" }
         sleep(1) // it opens with a small movement: aim when it is still
