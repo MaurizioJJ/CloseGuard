@@ -42,7 +42,13 @@ func onScreen() -> [Win] { // front to back, only the desktops now visible
 func questions() -> [Win] { onScreen().filter { $0.pid == guardPid && $0.layer < 25 && (60..<330).contains($0.bounds.height) } } // 25 = menu bar icon; the settings window is taller
 func asked(_ s: Double = 3) -> Bool { wait(s) { !questions().isEmpty } }
 
-func clear() { for _ in 0..<5 where !questions().isEmpty { key(escape); usleep(300_000) } } // left over from a failed test
+// By keyboard, or with the mouse if the keyboard does not reach the question (that has its own test).
+func answer(_ code: CGKeyCode) {
+    key(code); if wait(1, { questions().isEmpty }) { return }
+    guard let q = questions().first?.bounds else { return }
+    click(CGPoint(x: q.minX + q.width * (code == enter ? 0.73 : 0.27), y: q.minY + q.height * 0.84)); usleep(500_000)
+}
+func clear() { for _ in 0..<5 where !questions().isEmpty { answer(escape) } } // left over from a failed test
 
 func test(_ name: String, _ args: [String] = [], before: () -> Void = {}, _ body: () -> String?) {
     if let only, only != name { return }
@@ -54,7 +60,7 @@ func test(_ name: String, _ args: [String] = [], before: () -> Void = {}, _ body
     print(why == nil ? "PASS  \(name)" : "FAIL  \(name): \(why!)"); fflush(stdout)
     if why != nil {
         failures += 1
-        _ = sh("/usr/sbin/screencapture", ["-x", "shots/\(name.replacingOccurrences(of: " ", with: "-")).png"]).waitUntilExit()
+        sh("/usr/sbin/screencapture", ["-x", "shots/\(name.replacingOccurrences(of: " ", with: "-")).png"]).waitUntilExit()
     }
     if let pid = state()["pid"] as? Int { kill(pid_t(pid), SIGKILL) }
     clear()
@@ -64,18 +70,23 @@ test("close after asking") {
     click(point("close"))
     guard asked() else { return "no question" }
     guard open() == 1 else { return "the window closed before the answer" }
-    key(enter)
+    answer(enter)
     return wait { open() == 0 } ? nil : "Close did not close the window"
 }
 test("cancel keeps the window") {
     click(point("close")); guard asked() else { return "no question" }
-    key(escape); sleep(1)
+    answer(escape); sleep(1)
     return open() == 1 && questions().isEmpty ? nil : "window or question state is wrong"
+}
+test("question takes the keyboard") {
+    click(point("close")); guard asked() else { return "no question" }
+    sleep(1); key(escape)
+    return wait(2) { questions().isEmpty } && open() == 1 ? nil : "Escape went to another app"
 }
 test("question is in front") {
     click(point("close")); guard asked() else { return "no question" }
     sleep(1)
-    let front = onScreen().first { $0.layer < 25 && $0.bounds.height > 60 }
+    let front = onScreen().first { $0.layer < 20 && $0.bounds.height > 60 } // 20 = Dock
     return front?.pid == guardPid ? nil : "another window covers the question"
 }
 test("moving off the button cancels") {
@@ -86,17 +97,17 @@ test("one question at a time") {
     click(point("close")); guard asked() else { return "no question" }
     click(point("close")); sleep(1)
     guard questions().count == 1 else { return "\(questions().count) questions" }
-    key(escape); sleep(1)
+    answer(escape); sleep(1)
     return questions().isEmpty ? nil : "a second question was waiting"
 }
 test("option click closes all", ["windows=3"]) {
     click(point("close", 2), .maskAlternate); guard asked() else { return "no question" }
-    key(enter)
+    answer(enter)
     return wait { open() == 0 } ? nil : "\(open()) of 3 windows stayed open"
 }
 test("closed meanwhile is reported", ["replace=4"]) {
     click(point("close")); guard asked() else { return "no question" }
-    sleep(5); key(enter); sleep(1)
+    sleep(5); answer(enter); sleep(1)
     return open() == 0 || asked(2) ? nil : "nothing happened and nothing was said"
 }
 test("other clicks pass") {

@@ -73,36 +73,39 @@ func systemClicks() -> UInt32 { CGEventSource.counterForEventType(.combinedSessi
     return CloseClick(button: el, app: app, point: p, all: event.flags.contains(.maskAlternate))
 }
 
-@MainActor func confirm(_ click: CloseClick) {
-    // Only the question comes to the front: hide the settings window (activating CloseGuard would
-    // otherwise jump to the desktop that window is on), then give focus back.
-    let previous = NSWorkspace.shared.frontmostApplication
-    NSApp.windows.filter { $0.contentViewController is NSHostingController<SettingsView> }.forEach { $0.orderOut(nil) }
-    NSApp.activate()
-    let alert = NSAlert()
-    alert.messageText = click.all ? "Close all \(click.name) windows?" : "Close this \(click.name) window?"
-    alert.addButton(withTitle: "Close")
-    alert.addButton(withTitle: "Cancel")
-    // The question belongs on the desktop of the window being closed: its Space (also a full-screen one)...
-    alert.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-    question = alert.window
-    // ...and its display. runModal centers the alert on the main display first: move it once it is open.
+// Shows the alert on the desktop of the click and returns true for the first button.
+// CloseGuard is never activated: macOS may refuse that (the keyboard would then stay with the app behind
+// the question), and it may jump to the desktop of the settings window. A non-activating panel takes
+// the keyboard, stays on this desktop (also a full-screen one), and leaves the user's app in front.
+@MainActor func ask(_ alert: NSAlert, at p: CGPoint) -> Bool {
+    let window = alert.window
+    window.styleMask.insert(.nonactivatingPanel)
+    window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    question = window
+    defer { question = nil }
+    // runModal centers the alert on the main display first: move it once it is open.
     // Event taps use top-left coordinates from the primary display; AppKit uses bottom-left.
-    let flipped = CGPoint(x: click.point.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - click.point.y)
+    let flipped = CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - p.y)
     let screen = NSScreen.screens.first { NSMouseInRect(flipped, $0.frame, false) }
     RunLoop.main.perform(inModes: [.modalPanel]) {
         MainActor.assumeIsolated {
             if let f = screen?.visibleFrame {
-                let size = alert.window.frame.size
-                alert.window.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: f.midY + f.height / 6 - size.height / 2))
+                let size = window.frame.size
+                window.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: f.midY + f.height / 6 - size.height / 2))
             }
-            alert.window.orderFrontRegardless() // macOS may refuse the activation: never open behind other windows
+            window.orderFrontRegardless()
+            window.makeKey()
         }
     }
-    let close = alert.runModal() == .alertFirstButtonReturn
-    question = nil
-    previous?.activate()
-    if close { press(click) }
+    return alert.runModal() == .alertFirstButtonReturn
+}
+
+@MainActor func confirm(_ click: CloseClick) {
+    let alert = NSAlert()
+    alert.messageText = click.all ? "Close all \(click.name) windows?" : "Close this \(click.name) window?"
+    alert.addButton(withTitle: "Close")
+    alert.addButton(withTitle: "Cancel")
+    if ask(alert, at: click.point) { press(click) }
 }
 
 func attribute(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -123,8 +126,7 @@ func attribute(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
     let alert = NSAlert()
     alert.messageText = "\(click.name) did not close the window"
     alert.informativeText = "Click its close button again, or press ⌘W."
-    NSApp.activate()
-    alert.runModal()
+    _ = ask(alert, at: click.point)
 }
 
 let callback: CGEventTapCallBack = { _, type, event, _ in
@@ -144,7 +146,7 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
             // Like a normal button: moving off it before letting go cancels.
             // ponytail: fixed 10 pt radius around the press, read the button's frame if a bigger button needs it
             guard hypot(event.location.x - click.point.x, event.location.y - click.point.y) <= 10 else { return nil }
-            if let question { question.orderFrontRegardless(); return nil }
+            if let question { question.orderFrontRegardless(); question.makeKey(); return nil }
             // Not DispatchQueue.main: a modal question inside a main-queue block stops that queue until it closes.
             RunLoop.main.perform { MainActor.assumeIsolated { if question == nil { confirm(click) } } }
             return nil

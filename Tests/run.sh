@@ -40,7 +40,7 @@ grant $id 0 2; reload; start
 "$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" || bad=1
 
 echo "== Permission taken away while running"
-grant $id 0 0; reload; sleep 6
+sudo tccutil reset Accessibility $id; sudo tccutil reset PostEvent $id || true; sleep 6
 grep -q 'working=false' "$log" && echo "PASS  lost permission is noticed" || { echo "FAIL  lost permission is noticed"; bad=1; }
 "$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" "other clicks pass" || bad=1
 echo "== Permission given back"
