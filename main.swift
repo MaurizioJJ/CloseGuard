@@ -397,6 +397,7 @@ func processStart(_ pid: pid_t) -> Date? {
         // ...and that the tap sees the clicks the system counts.
         let deaf = tap != nil && systemClicks() &- clicksAtLastSeen >= 3
         if !trusted || deaf { removeTap() } // a tap without permission can block the mouse
+        if !trusted { deafTaps = 0 } // a fresh permission gets a fresh start
         // A tap that keeps failing would block clicks at every try: then try only twice a minute.
         if trusted && tap == nil && (deafTaps < 2 || Date().timeIntervalSince(lastTry) > 30) { addTap() }
         // One deaf spell can have an innocent cause (a stall, a locked screen): warn if a new tap is deaf too.

@@ -45,6 +45,7 @@ tccutil reset Accessibility $id || bad=1 # like removing it in System Settings
 tccutil reset PostEvent $id || true
 sleep 6
 grep -q 'working=false' "$log" && echo "PASS  lost permission is noticed" || { echo "FAIL  lost permission is noticed"; bad=1; }
+tail -4 "$log"
 "$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" "other clicks pass" || bad=1
 echo "== Permission given back"
 grant $id 0 2; reload; sleep 6
