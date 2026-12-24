@@ -26,21 +26,17 @@ grant() { # client, type (0 bundle ID, 1 path), value (2 allowed, 0 denied)
         sql "INSERT OR REPLACE INTO access(service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,indirect_object_code_identity,flags,last_modified) VALUES('kTCCService$s','$1',$2,$3,4,1,NULL,NULL,0,'UNUSED',NULL,0,$(date +%s));"
     done; }
 reload() { sudo launchctl stop com.apple.tccd || true; sleep 2; }
-start() { pkill -x CloseGuard || true; sleep 1; : > "$log"; open /Applications/CloseGuard.app; sleep 6; cat "$log"; }
+start() { pkill -x CloseGuard || true; sleep 1; : > "$log"; open /Applications/CloseGuard.app
+    for s in $(seq 150); do grep -q 'working=' "$log" && break; sleep 1; done # it waits for a slow icon service
+    sleep 4; cat "$log"; }
 
 sw_vers; csrutil status || true
-# On some GitHub machines the system's icon service never answers, which freezes every app that shows an alert.
-icons() { perl -e 'alarm 20; exec @ARGV' osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.iconForFile("/Applications").size.width' >/dev/null 2>&1; }
-if icons; then echo "icon service: ok"; else
-    echo "icon service: no answer (without CloseGuard), restarting it"
-    sudo killall -9 iconservicesagent iconservicesd || true; sleep 3; icons && echo "icon service: ok now" || echo "icon service: still no answer"
-fi
 defaults write $id apps -array $tid
 grant "$work/driver" 1 2; grant $id 0 0; reload
 
 echo "== Without permission"
 start
-grep -Eq 'working=false|trusted=false' "$log" && echo "PASS  no permission is noticed" || { echo "FAIL  no permission is noticed"; bad=1; }
+grep -q 'working=false' "$log" && echo "PASS  no permission is noticed" || { echo "FAIL  no permission is noticed"; bad=1; }
 
 # Waits until CloseGuard says it works again, and says how long that took.
 works() {
@@ -52,8 +48,7 @@ works() {
 
 echo "== Permission given while it runs, like a new user does"
 grant $id 0 2; reload; works "starts by itself after permission"
-"$work/driver" "$work/Target.app" "$(pgrep -x CloseGuard)" "$work/vdisplay" || { bad=1; sample CloseGuard 1 2>/dev/null | grep -A95 'Call graph' | sed 's/^[ +|!:]*//' | cut -c1-150 || true
-    sudo sample iconservicesagent 1 2>/dev/null | grep -A60 'Call graph' | sed 's/^[ +|!:]*//' | cut -c1-150 || true; }
+"$work/driver" "$work/Target.app" "$(pgrep -x CloseGuard)" "$work/vdisplay" || { bad=1; sample CloseGuard 1 2>/dev/null | grep -A95 'Call graph' | sed 's/^[ +|!:]*//' | cut -c1-150 || true; }
 
 echo "== Permission taken away while running"
 tccutil reset Accessibility $id || bad=1 # like removing it in System Settings

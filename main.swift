@@ -348,13 +348,20 @@ func processStart(_ pid: pid_t) -> Date? {
         m.addItem(.separator())
         m.addItem(withTitle: "Quit CloseGuard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = m
-        // An alert loads its picture through a system service, which can take long the first time:
-        // do that now, not while a click waits for the question.
-        let loading = Date()
-        _ = NSAlert()
-        log(String(format: "alert ready in %.1f s", Date().timeIntervalSince(loading)))
-        checkGuard(prompt: true)
         showStatus()
+        // The first icon comes from a system service that can take very long to answer (99 seconds seen).
+        // Wait for it in the background, before any click is held: a question that waits would block the mouse.
+        let loading = Date()
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = NSWorkspace.shared.icon(forFile: "/Applications")
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated {
+                    log(String(format: "icons ready after %.1f s", Date().timeIntervalSince(loading)))
+                    self.iconsReady = true
+                    self.checkGuard(prompt: true)
+                }
+            }
+        }
         // Keep checking: at login the permission can arrive late, and it can be taken away at any time.
         let timer = Timer(timeInterval: 2, repeats: true) { _ in MainActor.assumeIsolated { self.checkGuard(prompt: false) } }
         RunLoop.main.add(timer, forMode: .common)
@@ -397,7 +404,9 @@ func processStart(_ pid: pid_t) -> Date? {
     }
 
     // Creates the tap once permission is there, and notices when the guard stops working.
+    var iconsReady = false
     func checkGuard(prompt: Bool) {
+        guard iconsReady else { return }
         let ax = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): prompt] as CFDictionary)
         // Probe only while a tap exists: a refused try before the permission comes may delay it.
         let trusted = ax && (tap == nil || canTap())
