@@ -48,7 +48,7 @@ grep -q 'working=false' "$log" && echo "PASS  lost permission is noticed" || { e
 tail -4 "$log"
 "$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" "other clicks pass" || bad=1
 echo "== Permission given back"
-grant $id 0 2; reload; sleep 6
+grant $id 0 2; reload; sleep 6; date -u; tail -1 "$log"
 "$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" "close after asking" || bad=1
 cat "$log"; pkill -x CloseGuard || true
 exit ${bad:-0}

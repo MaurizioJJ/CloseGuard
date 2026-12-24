@@ -48,6 +48,7 @@ var openAlert: NSAlert?
 var tap: CFMachPort?
 var tapSource: CFRunLoopSource?
 var clicksAtLastSeen: UInt32 = 0
+var refused = false // macOS lets us hold clicks, but not see what is under them: nothing is guarded
 func systemClicks() -> UInt32 { CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown) }
 
 // Returns the click if it hits a protected app's close button.
@@ -64,8 +65,9 @@ func systemClicks() -> UInt32 { CGEventSource.counterForEventType(.combinedSessi
     }) else { return nil }
 
     var hit: AXUIElement?
-    guard AXUIElementCopyElementAtPosition(systemWide, Float(p.x), Float(p.y), &hit) == .success,
-          let el = hit else { return nil }
+    let answer = AXUIElementCopyElementAtPosition(systemWide, Float(p.x), Float(p.y), &hit)
+    if (answer == .apiDisabled) != refused { refused = answer == .apiDisabled; log("accessibility answer: \(answer.rawValue)") }
+    guard answer == .success, let el = hit else { return nil }
     var sub: CFTypeRef?
     AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub)
     guard (sub as? String) == kAXCloseButtonSubrole else { return nil }
@@ -389,21 +391,17 @@ func processStart(_ pid: pid_t) -> Date? {
     // Creates the tap once permission is there, and notices when the guard stops working.
     func checkGuard(prompt: Bool) {
         let ax = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): prompt] as CFDictionary)
-        let post = CGPreflightPostEventAccess(), new = canTap()
-        let trusted = ax && new
-        // macOS can report "trusted" and still refuse (seen in 27.3 pre-releases): check that it really answers...
-        var app: CFTypeRef?
-        let refused = AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute as CFString, &app) == .apiDisabled
-        // ...and that the tap sees the clicks the system counts.
+        let new = canTap(), trusted = ax && new
+        // Permission is not enough: the tap must also see the clicks the system counts.
         let deaf = tap != nil && systemClicks() &- clicksAtLastSeen >= 3
         if !trusted || deaf { removeTap() } // a tap without permission can block the mouse
-        if !trusted { deafTaps = 0 } // a fresh permission gets a fresh start
+        if !trusted { deafTaps = 0; refused = false } // a fresh permission gets a fresh start
         // A tap that keeps failing would block clicks at every try: then try only twice a minute.
         if trusted && tap == nil && (deafTaps < 2 || Date().timeIntervalSince(lastTry) > 30) { addTap() }
         // One deaf spell can have an innocent cause (a stall, a locked screen): warn if a new tap is deaf too.
         if deaf { deafTaps += 1 } else if tap != nil && clicksAtLastSeen != clicksAtCreation { deafTaps = 0 }
         let working = trusted && tap != nil && !refused && deafTaps < 2
-        let signs = "working=\(working) ax=\(ax) post=\(post) new=\(new) tap=\(tap == nil ? "nil" : "ok") refused=\(refused) deaf=\(deafTaps)"
+        let signs = "working=\(working) ax=\(ax) new=\(new) tap=\(tap == nil ? "nil" : "ok") refused=\(refused) deaf=\(deafTaps)"
         if signs != lastSigns { log(signs); lastSigns = signs }
         if working != Store.shared.working {
             Store.shared.working = working
