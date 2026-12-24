@@ -137,10 +137,10 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     MainActor.assumeIsolated { // the tap runs on the main run loop
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
-            log("tap disabled (\(type.rawValue)), re-enabling")
-            clicksAtLastSeen = systemClicks()
-            held = nil // the matching mouse-up may be lost: never eat a later, unrelated one
-            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            log("tap disabled (\(type.rawValue))")
+            // Never re-enable it here: without permission that blocks every click on the Mac, again and again.
+            // The next check makes a new tap, if the permission is still there.
+            (NSApp.delegate as? AppDelegate)?.tapFailed()
         case .leftMouseDown:
             clicksAtLastSeen = systemClicks()
             held = guardedCloseClick(event)
@@ -348,6 +348,10 @@ func processStart(_ pid: pid_t) -> Date? {
         // Keep checking: at login the permission can arrive late, and it can be taken away at any time.
         let timer = Timer(timeInterval: 2, repeats: true) { _ in MainActor.assumeIsolated { self.checkGuard(prompt: false) } }
         RunLoop.main.add(timer, forMode: .common)
+        // macOS announces permission changes: check at once instead of up to 2 seconds later.
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.accessibility.api"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { log("permission change announced"); self.checkGuard(prompt: false) }
+        }
         // A launch at login stays quiet; a manual launch shows the window.
         // Login items no longer carry a "launched at login" flag, so also treat a start
         // within 60 seconds of the Dock (which starts with the user session) as a login.
@@ -373,27 +377,46 @@ func processStart(_ pid: pid_t) -> Date? {
         window.center()
     }
 
+    // macOS keeps answering "trusted" for a while after the permission is taken away. A new tap is refused at once.
+    func canTap() -> Bool {
+        guard let probe = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .defaultTap,
+                                            eventsOfInterest: 1 << CGEventType.null.rawValue,
+                                            callback: { _, _, e, _ in Unmanaged.passUnretained(e) }, userInfo: nil) else { return false }
+        CFMachPortInvalidate(probe)
+        return true
+    }
+
     // Creates the tap once permission is there, and notices when the guard stops working.
     func checkGuard(prompt: Bool) {
-        let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): prompt] as CFDictionary)
+        let ax = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): prompt] as CFDictionary)
+        let post = CGPreflightPostEventAccess(), new = canTap()
+        let trusted = ax && new
         // macOS can report "trusted" and still refuse (seen in 27.3 pre-releases): check that it really answers...
         var app: CFTypeRef?
         let refused = AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute as CFString, &app) == .apiDisabled
         // ...and that the tap sees the clicks the system counts.
         let deaf = tap != nil && systemClicks() &- clicksAtLastSeen >= 3
         if !trusted || deaf { removeTap() } // a tap without permission can block the mouse
-        if trusted && tap == nil { addTap() }
-        if let tap, !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) }
+        // A tap that keeps failing would block clicks at every try: then try only twice a minute.
+        if trusted && tap == nil && (deafTaps < 2 || Date().timeIntervalSince(lastTry) > 30) { addTap() }
         // One deaf spell can have an innocent cause (a stall, a locked screen): warn if a new tap is deaf too.
-        if deaf { deafTaps += 1 } else if clicksAtLastSeen != clicksAtCreation { deafTaps = 0 }
+        if deaf { deafTaps += 1 } else if tap != nil && clicksAtLastSeen != clicksAtCreation { deafTaps = 0 }
         let working = trusted && tap != nil && !refused && deafTaps < 2
-        if working != Store.shared.working || prompt {
-            log("working=\(working) trusted=\(trusted) tap=\(tap == nil ? "nil" : "ok") refused=\(refused) deaf=\(deafTaps)")
+        let signs = "working=\(working) ax=\(ax) post=\(post) new=\(new) tap=\(tap == nil ? "nil" : "ok") refused=\(refused) deaf=\(deafTaps)"
+        if signs != lastSigns { log(signs); lastSigns = signs }
+        if working != Store.shared.working {
             Store.shared.working = working
             showStatus()
         }
     }
 
+    func tapFailed() {
+        removeTap()
+        deafTaps += 1
+    }
+
+    var lastSigns = ""
+    var lastTry = Date.distantPast
     var deafTaps = 0
     var clicksAtCreation: UInt32 = 0
 
@@ -406,6 +429,7 @@ func processStart(_ pid: pid_t) -> Date? {
 
     func addTap() {
         let mask = (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.leftMouseUp.rawValue)
+        lastTry = Date()
         clicksAtCreation = systemClicks()
         clicksAtLastSeen = clicksAtCreation
         tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
