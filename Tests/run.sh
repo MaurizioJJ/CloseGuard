@@ -45,7 +45,7 @@ works() {
 
 echo "== Permission given while it runs, like a new user does"
 grant $id 0 2; reload; works "starts by itself after permission"
-"$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" || bad=1
+"$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" || { bad=1; sample $pid 1 2>/dev/null | grep -A45 'Call graph' || true; }
 
 echo "== Permission taken away while running"
 tccutil reset Accessibility $id || bad=1 # like removing it in System Settings
