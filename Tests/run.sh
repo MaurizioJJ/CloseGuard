@@ -29,6 +29,12 @@ reload() { sudo launchctl stop com.apple.tccd || true; sleep 2; }
 start() { pkill -x CloseGuard || true; sleep 1; : > "$log"; open /Applications/CloseGuard.app; sleep 6; cat "$log"; }
 
 sw_vers; csrutil status || true
+# On some GitHub machines the system's icon service never answers, which freezes every app that shows an alert.
+icons() { perl -e 'alarm 20; exec @ARGV' osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.iconForFile("/Applications").size.width' >/dev/null 2>&1; }
+if icons; then echo "icon service: ok"; else
+    echo "icon service: no answer (without CloseGuard), restarting it"
+    sudo killall -9 iconservicesagent iconservicesd || true; sleep 3; icons && echo "icon service: ok now" || echo "icon service: still no answer"
+fi
 defaults write $id apps -array $tid
 grant "$work/driver" 1 2; grant $id 0 0; reload
 
