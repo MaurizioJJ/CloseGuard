@@ -1,0 +1,21 @@
+name: Test
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  clicks:
+    strategy:
+      fail-fast: false
+      # Not macos-26-intel: its icon service needs over 2 minutes after every app start, also without CloseGuard.
+      matrix: { os: [macos-15-intel, macos-26, xcode-27] } # xcode-27: macOS 27 on Apple silicon
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: Tests/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "shots-${{ matrix.os }}", path: shots, if-no-files-found: ignore }
