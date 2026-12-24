@@ -20,6 +20,7 @@ log("start pid=\(getpid())")
         didSet { UserDefaults.standard.set(bundleIDs, forKey: "apps"); guarded = Set(bundleIDs) }
     }
     private(set) lazy var guarded = Set(bundleIDs)
+    @Published var working = false // clicks are really being guarded: drives the icon and the setup help
 
     func add(_ id: String?) {
         guard let id, !bundleIDs.contains(id) else { return }
@@ -31,12 +32,35 @@ log("start pid=\(getpid())")
 
 let systemWide = AXUIElementCreateSystemWide()
 _ = AXUIElementSetMessagingTimeout(systemWide, 0.3) // a hung app must not freeze every click
-var swallowNextUp = false
-var asking = false // a question is open: more clicks on close buttons must not queue more questions
-var tap: CFMachPort?
 
-// Returns the close button and app name if the click hits a protected app's close button.
-@MainActor func guardedCloseButton(at p: CGPoint) -> (AXUIElement, String)? {
+struct CloseClick {
+    let button: AXUIElement
+    let app: NSRunningApplication
+    let point: CGPoint // global, top-left origin
+    let all: Bool // Option-click closes all windows of the app
+    var name: String { app.localizedName ?? app.bundleIdentifier ?? "app" }
+}
+
+var held: CloseClick? // mouse is down on a guarded close button; the matching mouse-up is ours
+var question: NSWindow? // a question is open: more clicks on close buttons must not queue more questions
+var tap: CFMachPort?
+var tapSource: CFRunLoopSource?
+var clicksAtLastSeen: UInt32 = 0
+func systemClicks() -> UInt32 { CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown) }
+
+// Returns the click if it hits a protected app's close button.
+@MainActor func guardedCloseClick(_ event: CGEvent) -> CloseClick? {
+    // Ask the Accessibility API only inside windows of protected apps: other apps' clicks must not wait for it.
+    let p = event.location
+    let pids = Set(NSWorkspace.shared.runningApplications
+        .filter { Store.shared.guarded.contains($0.bundleIdentifier ?? "") }.map(\.processIdentifier))
+    guard !pids.isEmpty else { return nil }
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
+    guard windows.contains(where: {
+        guard let pid = $0[kCGWindowOwnerPID] as? pid_t, pids.contains(pid), let b = $0[kCGWindowBounds] else { return false }
+        return CGRect(dictionaryRepresentation: b as! CFDictionary)?.contains(p) ?? false
+    }) else { return nil }
+
     var hit: AXUIElement?
     guard AXUIElementCopyElementAtPosition(systemWide, Float(p.x), Float(p.y), &hit) == .success,
           let el = hit else { return nil }
@@ -45,33 +69,62 @@ var tap: CFMachPort?
     guard (sub as? String) == kAXCloseButtonSubrole else { return nil }
     var pid: pid_t = 0
     AXUIElementGetPid(el, &pid)
-    guard let app = NSRunningApplication(processIdentifier: pid),
-          let id = app.bundleIdentifier, Store.shared.guarded.contains(id) else { return nil }
-    return (el, app.localizedName ?? id)
+    guard pids.contains(pid), let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+    return CloseClick(button: el, app: app, point: p, all: event.flags.contains(.maskAlternate))
 }
 
-@MainActor func confirm(_ button: AXUIElement, _ appName: String, at p: CGPoint) {
-    defer { asking = false }
-    // Only the question comes to the front: hide the settings window, then give focus back.
+@MainActor func confirm(_ click: CloseClick) {
+    // Only the question comes to the front: hide the settings window (activating CloseGuard would
+    // otherwise jump to the desktop that window is on), then give focus back.
     let previous = NSWorkspace.shared.frontmostApplication
     NSApp.windows.filter { $0.contentViewController is NSHostingController<SettingsView> }.forEach { $0.orderOut(nil) }
     NSApp.activate()
     let alert = NSAlert()
-    alert.messageText = "Close this \(appName) window?"
+    alert.messageText = click.all ? "Close all \(click.name) windows?" : "Close this \(click.name) window?"
     alert.addButton(withTitle: "Close")
     alert.addButton(withTitle: "Cancel")
-    // Show the question on the display of the click, not always on the main display.
+    // The question belongs on the desktop of the window being closed: its Space (also a full-screen one)...
+    alert.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    question = alert.window
+    // ...and its display. runModal centers the alert on the main display first: move it once it is open.
     // Event taps use top-left coordinates from the primary display; AppKit uses bottom-left.
-    let flipped = CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - p.y)
-    if let screen = NSScreen.screens.first(where: { NSMouseInRect(flipped, $0.frame, false) }) {
-        DispatchQueue.main.async { // runModal centers the alert on the main display first: move it after
-            let size = alert.window.frame.size, f = screen.visibleFrame
-            alert.window.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: f.midY + f.height / 6 - size.height / 2))
+    let flipped = CGPoint(x: click.point.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - click.point.y)
+    let screen = NSScreen.screens.first { NSMouseInRect(flipped, $0.frame, false) }
+    RunLoop.main.perform(inModes: [.modalPanel]) {
+        MainActor.assumeIsolated {
+            if let f = screen?.visibleFrame {
+                let size = alert.window.frame.size
+                alert.window.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: f.midY + f.height / 6 - size.height / 2))
+            }
+            alert.window.orderFrontRegardless() // macOS may refuse the activation: never open behind other windows
         }
     }
     let close = alert.runModal() == .alertFirstButtonReturn
+    question = nil
     previous?.activate()
-    if close { AXUIElementPerformAction(button, kAXPressAction as CFString) }
+    if close { press(click) }
+}
+
+func attribute(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
+    var v: CFTypeRef?
+    return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
+}
+
+@MainActor func press(_ click: CloseClick) {
+    var buttons = [click.button]
+    if click.all, let windows = attribute(AXUIElementCreateApplication(click.app.processIdentifier), kAXWindowsAttribute) as? [AXUIElement] {
+        let all = windows.compactMap { attribute($0, kAXCloseButtonAttribute) }.map { $0 as! AXUIElement }
+        if !all.isEmpty { buttons = all }
+    }
+    // A slow app answers .cannotComplete although it closes (for example while it asks to save): not a failure.
+    let results = buttons.map { AXUIElementPerformAction($0, kAXPressAction as CFString) }
+    guard results.contains(where: { $0 != .success && $0 != .cannotComplete }), !click.app.isTerminated else { return }
+    log("close failed: \(results.map(\.rawValue))")
+    let alert = NSAlert()
+    alert.messageText = "\(click.name) did not close the window"
+    alert.informativeText = "Click its close button again, or press ⌘W."
+    NSApp.activate()
+    alert.runModal()
 }
 
 let callback: CGEventTapCallBack = { _, type, event, _ in
@@ -79,18 +132,21 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             log("tap disabled (\(type.rawValue)), re-enabling")
-            swallowNextUp = false // the matching mouse-up may be lost: never eat a later, unrelated one
+            held = nil // the matching mouse-up may be lost: never eat a later, unrelated one
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
         case .leftMouseDown:
-            swallowNextUp = false
-            if let (button, name) = guardedCloseButton(at: event.location) {
-                swallowNextUp = true
-                let p = event.location
-                if !asking { asking = true; DispatchQueue.main.async { confirm(button, name, at: p) } }
-                return nil
-            }
-        case .leftMouseUp where swallowNextUp:
-            swallowNextUp = false
+            clicksAtLastSeen = systemClicks()
+            held = guardedCloseClick(event)
+            if held != nil { return nil }
+        case .leftMouseUp:
+            guard let click = held else { break }
+            held = nil
+            // Like a normal button: moving off it before letting go cancels.
+            // ponytail: fixed 10 pt radius around the press, read the button's frame if a bigger button needs it
+            guard hypot(event.location.x - click.point.x, event.location.y - click.point.y) <= 10 else { return nil }
+            if let question { question.orderFrontRegardless(); return nil }
+            // Not DispatchQueue.main: a modal question inside a main-queue block stops that queue until it closes.
+            RunLoop.main.perform { MainActor.assumeIsolated { if question == nil { confirm(click) } } }
             return nil
         default: break
         }
@@ -126,13 +182,34 @@ struct InfoView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("CloseGuard").font(.headline)
             Text("When you click the red close button of a window that belongs to an app in this list, CloseGuard asks first. Click Close to close the window, or Cancel to keep it open.")
-            Text("CloseGuard needs Accessibility access to see the click. It sends nothing over the network.")
+            Text("CloseGuard needs your permission in System Settings to see the click. It sends nothing over the network.")
                 .foregroundStyle(.secondary)
             Link("Read the guide on GitHub", destination: repo)
         }
         .font(.callout)
         .frame(width: 300)
         .padding(16)
+    }
+}
+
+struct SetupView: View {
+    // macOS 27.3 moved apps like this one out of Accessibility, for new permissions only.
+    static let newPane = ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0))
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("CloseGuard is not protecting your windows", systemImage: "exclamationmark.triangle.fill").font(.headline)
+            Text(Self.newPane
+                 ? "It needs your permission. In System Settings › Privacy & Security › System & App Protection Override, click +, add CloseGuard, and allow it for the apps in the list below."
+                 : "It needs your permission. In System Settings › Privacy & Security › Accessibility, turn on CloseGuard. If it is already on, remove it with − and add it again.")
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Open System Settings") {
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+            }
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -152,6 +229,8 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if !store.working { SetupView() }
+
             Label("Ask before closing windows of these apps", systemImage: "hand.raised.fill")
                 .font(.headline)
 
@@ -235,6 +314,7 @@ func processStart(_ pid: pid_t) -> Date? {
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let warning = NSMenuItem(title: "Not protecting: show how to fix it…", action: #selector(showSettings), keyEquivalent: "")
     lazy var window: NSWindow = {
         let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))
         w.title = "CloseGuard"
@@ -243,13 +323,18 @@ func processStart(_ pid: pid_t) -> Date? {
     }()
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        item.button?.image = NSImage(systemSymbolName: "xmark.octagon.fill", accessibilityDescription: "CloseGuard")
         let m = NSMenu()
+        warning.target = self
+        m.addItem(warning)
         m.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
         m.addItem(.separator())
         m.addItem(withTitle: "Quit CloseGuard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = m
-        startTap()
+        checkGuard(prompt: true)
+        showStatus()
+        // Keep checking: at login the permission can arrive late, and it can be taken away at any time.
+        let timer = Timer(timeInterval: 2, repeats: true) { _ in MainActor.assumeIsolated { self.checkGuard(prompt: false) } }
+        RunLoop.main.add(timer, forMode: .common)
         // A launch at login stays quiet; a manual launch shows the window.
         // Login items no longer carry a "launched at login" flag, so also treat a start
         // within 60 seconds of the Dock (which starts with the user session) as a login.
@@ -275,19 +360,56 @@ func processStart(_ pid: pid_t) -> Date? {
         window.center()
     }
 
-    func startTap(prompt: Bool = true) {
+    // Creates the tap once permission is there, and notices when the guard stops working.
+    func checkGuard(prompt: Bool) {
         let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): prompt] as CFDictionary)
-        let mask = (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.leftMouseUp.rawValue)
-        tap = trusted ? CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-                                          eventsOfInterest: CGEventMask(mask), callback: callback, userInfo: nil) : nil
-        if prompt || tap != nil { log("trusted=\(trusted) tap=\(tap == nil ? "nil" : "ok")") }
-        guard let tap else {
-            // At login the permission can arrive late, and after a re-sign it must be granted again: keep checking.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.startTap(prompt: false) }
-            return
+        // macOS can report "trusted" and still refuse (seen in 27.3 pre-releases): check that it really answers...
+        var app: CFTypeRef?
+        let refused = AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute as CFString, &app) == .apiDisabled
+        // ...and that the tap sees the clicks the system counts.
+        let deaf = tap != nil && systemClicks() &- clicksAtLastSeen >= 3
+        if !trusted || deaf { removeTap() } // a tap without permission can block the mouse
+        if trusted && tap == nil { addTap() }
+        if let tap, !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) }
+        // After a deaf tap, only a click that arrives proves that the new one works.
+        if deaf { wasDeaf = true } else if clicksAtLastSeen != clicksAtCreation { wasDeaf = false }
+        let working = trusted && tap != nil && !refused && !wasDeaf
+        if working != Store.shared.working || prompt {
+            log("working=\(working) trusted=\(trusted) tap=\(tap == nil ? "nil" : "ok") refused=\(refused) deaf=\(wasDeaf)")
+            Store.shared.working = working
+            showStatus()
         }
-        CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
+    }
+
+    var wasDeaf = false
+    var clicksAtCreation: UInt32 = 0
+
+    func showStatus() {
+        let ok = Store.shared.working
+        item.button?.image = NSImage(systemSymbolName: ok ? "xmark.octagon.fill" : "exclamationmark.triangle.fill",
+                                     accessibilityDescription: ok ? "CloseGuard" : "CloseGuard is not protecting your windows")
+        warning.isHidden = ok
+    }
+
+    func addTap() {
+        let mask = (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.leftMouseUp.rawValue)
+        clicksAtCreation = systemClicks()
+        clicksAtLastSeen = clicksAtCreation
+        tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                eventsOfInterest: CGEventMask(mask), callback: callback, userInfo: nil)
+        guard let tap else { return }
+        tapSource = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), tapSource, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+    }
+
+    func removeTap() {
+        guard let old = tap else { return }
+        CGEvent.tapEnable(tap: old, enable: false)
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, .commonModes)
+        CFMachPortInvalidate(old)
+        tap = nil
+        held = nil
     }
 }
 

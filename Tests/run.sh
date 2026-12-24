@@ -1,0 +1,50 @@
+#!/bin/bash
+# Runs the click tests against a CloseGuard source folder. For throwaway CI machines only:
+# it writes the machine's privacy database, which needs System Integrity Protection off.
+# Usage: Tests/run.sh [source folder]   (default: this repository)
+set -eu
+[ "${CI:-}" = true ] || { echo "CI only: this changes the machine's privacy settings."; exit 2; }
+cd "$(dirname "$0")/.."
+src=$(cd "${1:-.}" && pwd); work=$(mktemp -d); id=io.github.mauriziojj.closeguard; tid=$id.testtarget
+db="/Library/Application Support/com.apple.TCC/TCC.db"; log=~/Library/Logs/CloseGuard.log
+mkdir -p shots
+
+CLOSEGUARD_OUTPUT="$work" "$src/Scripts/package-app.sh"
+t="$work/Target.app/Contents"; mkdir -p "$t/MacOS"
+swiftc -swift-version 5 Tests/target.swift -o "$t/MacOS/Target"
+plutil -create xml1 "$t/Info.plist"
+plutil -insert CFBundleIdentifier -string $tid "$t/Info.plist"; plutil -insert CFBundleExecutable -string Target "$t/Info.plist"
+plutil -insert CFBundleName -string Target "$t/Info.plist"; plutil -insert CFBundlePackageType -string APPL "$t/Info.plist"
+codesign --force --sign - "$work/Target.app"
+swiftc -swift-version 5 Tests/driver.swift -o "$work/driver"
+clang -fobjc-arc -framework Cocoa Tests/vdisplay.m -o "$work/vdisplay"
+
+sql() { for i in 1 2 3 4 5; do sudo sqlite3 -cmd ".timeout 10000" "$db" "$1" && return; sleep $i; done; return 1; }
+grant() { # client, type (0 bundle ID, 1 path), value (2 allowed, 0 denied)
+    for s in Accessibility PostEvent; do
+        sql "INSERT OR REPLACE INTO access(service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,indirect_object_code_identity,flags,last_modified) VALUES('kTCCService$s','$1',$2,$3,4,1,NULL,NULL,0,'UNUSED',NULL,0,$(date +%s));"
+    done; }
+reload() { sudo launchctl stop com.apple.tccd || true; sleep 2; }
+start() { pkill -x CloseGuard || true; sleep 1; : > "$log"; open "$work/CloseGuard.app"; sleep 6; pid=$(pgrep -x CloseGuard); cat "$log"; }
+
+sw_vers; csrutil status || true
+defaults write $id apps -array $tid
+grant "$work/driver" 1 2; grant $id 0 0; reload
+
+echo "== Without permission"
+start
+grep -Eq 'working=false|trusted=false' "$log" && echo "PASS  no permission is noticed" || { echo "FAIL  no permission is noticed"; bad=1; }
+
+echo "== With permission"
+grant $id 0 2; reload; start
+"$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" || bad=1
+
+echo "== Permission taken away while running"
+grant $id 0 0; reload; sleep 6
+grep -q 'working=false' "$log" && echo "PASS  lost permission is noticed" || { echo "FAIL  lost permission is noticed"; bad=1; }
+"$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" "other clicks pass" || bad=1
+echo "== Permission given back"
+grant $id 0 2; reload; sleep 6
+"$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" "close after asking" || bad=1
+cat "$log"; pkill -x CloseGuard || true
+exit ${bad:-0}
