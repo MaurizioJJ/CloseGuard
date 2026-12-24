@@ -39,12 +39,14 @@ func onScreen() -> [Win] { // front to back, only the desktops now visible
         Win(pid: $0["kCGWindowOwnerPID"] as! Int, layer: $0["kCGWindowLayer"] as! Int,
             bounds: CGRect(dictionaryRepresentation: $0["kCGWindowBounds"] as! CFDictionary)!) }
 }
-func questions() -> [Win] { onScreen().filter { $0.pid == guardPid && $0.layer < 25 && $0.bounds.height > 60 } } // 25 = menu bar icon
+func questions() -> [Win] { onScreen().filter { $0.pid == guardPid && $0.layer < 25 && (60..<330).contains($0.bounds.height) } } // 25 = menu bar icon; the settings window is taller
 func asked(_ s: Double = 3) -> Bool { wait(s) { !questions().isEmpty } }
 
-func test(_ name: String, _ args: [String] = [], _ body: () -> String?) {
+func clear() { for _ in 0..<5 where !questions().isEmpty { key(escape); usleep(300_000) } } // left over from a failed test
+
+func test(_ name: String, _ args: [String] = [], before: () -> Void = {}, _ body: () -> String?) {
     if let only, only != name { return }
-    while !questions().isEmpty { key(escape); usleep(300_000) } // left over from a failed test
+    clear(); before()
     try? FileManager.default.removeItem(atPath: stateFile)
     _ = sh("/usr/bin/open", ["-n", targetApp, "--args", "state=" + stateFile] + args)
     var why: String? = "the test app did not start"
@@ -55,7 +57,7 @@ func test(_ name: String, _ args: [String] = [], _ body: () -> String?) {
         _ = sh("/usr/sbin/screencapture", ["-x", "shots/\(name.replacingOccurrences(of: " ", with: "-")).png"]).waitUntilExit()
     }
     if let pid = state()["pid"] as? Int { kill(pid_t(pid), SIGKILL) }
-    while !questions().isEmpty { key(escape); usleep(300_000) }
+    clear()
 }
 
 test("close after asking") {
@@ -104,7 +106,9 @@ test("other clicks pass") {
     print("      click delay, middle of 5: \(d.isEmpty ? "?" : String(format: "%.1f ms", d[d.count / 2]))")
     return nil
 }
-test("same desktop, full screen", ["fullscreen"]) {
+// The settings window is open on the first desktop: macOS likes to jump to it when CloseGuard asks.
+let openSettings = { _ = sh("/usr/bin/open", [NSRunningApplication(processIdentifier: pid_t(guardPid))!.bundleURL!.path]); sleep(2) }
+test("same desktop, full screen", ["fullscreen"], before: openSettings) {
     guard wait(10, { state()["fullscreen"] as? Bool == true }) else { return "the test app did not go full screen" }
     sleep(2)
     let pid = state()["pid"] as? Int
