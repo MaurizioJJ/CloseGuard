@@ -26,7 +26,7 @@ grant() { # client, type (0 bundle ID, 1 path), value (2 allowed, 0 denied)
         sql "INSERT OR REPLACE INTO access(service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,indirect_object_code_identity,flags,last_modified) VALUES('kTCCService$s','$1',$2,$3,4,1,NULL,NULL,0,'UNUSED',NULL,0,$(date +%s));"
     done; }
 reload() { sudo launchctl stop com.apple.tccd || true; sleep 2; }
-start() { pkill -x CloseGuard || true; sleep 1; : > "$log"; open /Applications/CloseGuard.app; sleep 6; pid=$(pgrep -x CloseGuard); cat "$log"; }
+start() { pkill -x CloseGuard || true; sleep 1; : > "$log"; open /Applications/CloseGuard.app; sleep 6; cat "$log"; }
 
 sw_vers; csrutil status || true
 defaults write $id apps -array $tid
@@ -46,17 +46,17 @@ works() {
 
 echo "== Permission given while it runs, like a new user does"
 grant $id 0 2; reload; works "starts by itself after permission"
-"$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" || { bad=1; sample $pid 1 2>/dev/null | grep -A45 'Call graph' || true; }
+"$work/driver" "$work/Target.app" "$(pgrep -x CloseGuard)" "$work/vdisplay" || { bad=1; sample CloseGuard 1 2>/dev/null | grep -A95 'Call graph' | sed 's/^[ +|!:]*//' | cut -c1-150 || true; }
 
 echo "== Permission taken away while running"
 tccutil reset Accessibility $id || bad=1 # like removing it in System Settings
 tccutil reset PostEvent $id || true
 sleep 6
-grep -q 'working=false' "$log" && echo "PASS  lost permission is noticed" || { echo "FAIL  lost permission is noticed"; bad=1; }
+grep 'working=' "$log" | tail -1 | grep -q 'working=false' && echo "PASS  lost permission is noticed" || { echo "FAIL  lost permission is noticed"; bad=1; }
 tail -4 "$log"
-"$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" "other clicks pass" || bad=1
+"$work/driver" "$work/Target.app" "$(pgrep -x CloseGuard)" "$work/vdisplay" "other clicks pass" || bad=1
 echo "== Permission given back"
 grant $id 0 2; reload; works "starts again by itself"
-"$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" "close after asking" || bad=1
+"$work/driver" "$work/Target.app" "$(pgrep -x CloseGuard)" "$work/vdisplay" "close after asking" || bad=1
 cat "$log"; pkill -x CloseGuard || true
 exit ${bad:-0}

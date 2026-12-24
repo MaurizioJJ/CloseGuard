@@ -396,10 +396,10 @@ func processStart(_ pid: pid_t) -> Date? {
         let ax = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): prompt] as CFDictionary)
         // Probe only while a tap exists: a refused try before the permission comes may delay it.
         let trusted = ax && (tap == nil || canTap())
+        if tap != nil && !trusted { restart(); return }
         // Permission is not enough: the tap must also see the clicks the system counts.
         let deaf = tap != nil && systemClicks() &- clicksAtLastSeen >= 3
-        if !trusted || deaf { removeTap() } // a tap without permission can block the mouse
-        if !trusted { deafTaps = 0; refused = false } // a fresh permission gets a fresh start
+        if deaf { removeTap() }
         // A tap that keeps failing would block clicks at every try: then try only twice a minute.
         if trusted && tap == nil && (deafTaps < 2 || Date().timeIntervalSince(lastTry) > 30) { addTap() }
         // One deaf spell can have an innocent cause (a stall, a locked screen): warn if a new tap is deaf too.
@@ -412,6 +412,22 @@ func processStart(_ pid: pid_t) -> Date? {
             showStatus()
         }
     }
+
+    // The permission was taken away. macOS keeps the refusal for this process even when it is given again,
+    // so let go of the mouse and start over: a new process notices a new permission, and its window says what to do.
+    func restart() {
+        removeTap() // first of all: a tap without permission blocks every click on the Mac
+        log("working=false: permission lost, restarting")
+        Store.shared.working = false
+        showStatus()
+        guard ProcessInfo.processInfo.systemUptime - started > 10 else { return } // never in a loop
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
+            if let error { log("restart failed: \(error)") } else { exit(0) }
+        }
+    }
+    let started = ProcessInfo.processInfo.systemUptime
 
     func tapFailed() {
         removeTap()

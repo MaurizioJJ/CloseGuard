@@ -137,8 +137,9 @@ test("mouse answer works, same desktop", ["fullscreen"], before: openSettings) {
     sleep(2)
     let pid = state()["pid"] as? Int
     for i in 1...5 {
-        click(point("fake")); guard asked(), let q = questions().first?.bounds else { return "no question, round \(i)" }
-        usleep(500_000); click(CGPoint(x: q.minX + q.width * 0.27, y: q.minY + q.height * 0.84))
+        click(point("fake")); guard asked() else { return "no question, round \(i)" }
+        sleep(1) // it opens with a small movement: aim when it is still
+        let q = questions()[0].bounds; click(CGPoint(x: q.minX + q.width * 0.27, y: q.minY + q.height * 0.84))
         guard wait(3, { questions().isEmpty }) else { return "the click on Cancel had no effect, round \(i)" }
         guard onScreen().contains(where: { $0.pid == pid && $0.layer == 0 }) else { return "macOS jumped to another desktop, round \(i)" }
     }
