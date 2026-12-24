@@ -9,7 +9,7 @@ jobs:
   clicks:
     strategy:
       fail-fast: false
-      matrix: { os: [macos-15-intel, macos-26, xcode-27] } # xcode-27 is GitHub's macOS 27 machine
+      matrix: { os: [macos-15-intel, macos-26-intel, xcode-27] } # xcode-27: macOS 27 on Apple silicon
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
