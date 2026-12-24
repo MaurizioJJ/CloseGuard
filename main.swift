@@ -55,6 +55,8 @@ func systemClicks() -> UInt32 { CGEventSource.counterForEventType(.combinedSessi
 @MainActor func guardedCloseClick(_ event: CGEvent) -> CloseClick? {
     // Ask the Accessibility API only inside windows of protected apps: other apps' clicks must not wait for it.
     let p = event.location
+    // A click on the question itself: asking about our own window would make this thread wait for itself.
+    if let window = openAlert?.window, window.frame.contains(appKitPoint(p)) { return nil }
     let pids = Set(NSWorkspace.shared.runningApplications
         .filter { Store.shared.guarded.contains($0.bundleIdentifier ?? "") }.map(\.processIdentifier))
     guard !pids.isEmpty else { return nil }
@@ -92,11 +94,12 @@ func systemClicks() -> UInt32 { CGEventSource.counterForEventType(.combinedSessi
     return alert.runModal() == .alertFirstButtonReturn
 }
 
+// Event taps use top-left coordinates from the primary display; AppKit uses bottom-left.
+@MainActor func appKitPoint(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - p.y) }
+
 // Brings the window to the front on the display of the click.
 @MainActor func place(_ window: NSWindow, at p: CGPoint) {
-    // Event taps use top-left coordinates from the primary display; AppKit uses bottom-left.
-    let flipped = CGPoint(x: p.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - p.y)
-    if let f = NSScreen.screens.first(where: { NSMouseInRect(flipped, $0.frame, false) })?.visibleFrame {
+    if let f = NSScreen.screens.first(where: { NSMouseInRect(appKitPoint(p), $0.frame, false) })?.visibleFrame {
         let size = window.frame.size
         window.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: f.midY + f.height / 6 - size.height / 2))
     }
@@ -391,7 +394,8 @@ func processStart(_ pid: pid_t) -> Date? {
     // Creates the tap once permission is there, and notices when the guard stops working.
     func checkGuard(prompt: Bool) {
         let ax = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): prompt] as CFDictionary)
-        let new = canTap(), trusted = ax && new
+        // Probe only while a tap exists: a refused try before the permission comes may delay it.
+        let trusted = ax && (tap == nil || canTap())
         // Permission is not enough: the tap must also see the clicks the system counts.
         let deaf = tap != nil && systemClicks() &- clicksAtLastSeen >= 3
         if !trusted || deaf { removeTap() } // a tap without permission can block the mouse
@@ -401,7 +405,7 @@ func processStart(_ pid: pid_t) -> Date? {
         // One deaf spell can have an innocent cause (a stall, a locked screen): warn if a new tap is deaf too.
         if deaf { deafTaps += 1 } else if tap != nil && clicksAtLastSeen != clicksAtCreation { deafTaps = 0 }
         let working = trusted && tap != nil && !refused && deafTaps < 2
-        let signs = "working=\(working) ax=\(ax) new=\(new) tap=\(tap == nil ? "nil" : "ok") refused=\(refused) deaf=\(deafTaps)"
+        let signs = "working=\(working) ax=\(ax) trusted=\(trusted) tap=\(tap == nil ? "nil" : "ok") refused=\(refused) deaf=\(deafTaps)"
         if signs != lastSigns { log(signs); lastSigns = signs }
         if working != Store.shared.working {
             Store.shared.working = working

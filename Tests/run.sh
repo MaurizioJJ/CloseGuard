@@ -36,8 +36,15 @@ echo "== Without permission"
 start
 grep -Eq 'working=false|trusted=false' "$log" && echo "PASS  no permission is noticed" || { echo "FAIL  no permission is noticed"; bad=1; }
 
-echo "== With permission"
-grant $id 0 2; reload; start
+# Waits until CloseGuard says it works again, and says how long that took.
+works() {
+    for s in $(seq 60); do
+        grep 'working=' "$log" | tail -1 | grep -q 'working=true' && { echo "PASS  $1 (after $s s)"; return; }; sleep 1
+    done
+    echo "FAIL  $1: not within 60 s"; bad=1; }
+
+echo "== Permission given while it runs, like a new user does"
+grant $id 0 2; reload; works "starts by itself after permission"
 "$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" || bad=1
 
 echo "== Permission taken away while running"
@@ -48,7 +55,7 @@ grep -q 'working=false' "$log" && echo "PASS  lost permission is noticed" || { e
 tail -4 "$log"
 "$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" "other clicks pass" || bad=1
 echo "== Permission given back"
-grant $id 0 2; reload; sleep 6; date -u; tail -1 "$log"
+grant $id 0 2; reload; works "starts again by itself"
 "$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" "close after asking" || bad=1
 cat "$log"; pkill -x CloseGuard || true
 exit ${bad:-0}

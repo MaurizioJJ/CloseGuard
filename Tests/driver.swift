@@ -128,13 +128,17 @@ test("same desktop, full screen", ["fullscreen"], before: openSettings) {
     sleep(2)
     return !questions().isEmpty && onScreen().contains { $0.pid == pid && $0.layer == 0 } ? nil : "macOS jumped to another desktop"
 }
-test("mouse answer stays on the desktop", ["fullscreen"], before: openSettings) {
+test("mouse answer works, same desktop", ["fullscreen"], before: openSettings) {
     guard wait(10, { state()["fullscreen"] as? Bool == true }) else { return "the test app did not go full screen" }
     sleep(2)
     let pid = state()["pid"] as? Int
-    click(point("fake")); guard asked(), let q = questions().first?.bounds else { return "no question on the desktop of the window" }
-    sleep(1); click(CGPoint(x: q.minX + q.width * 0.27, y: q.minY + q.height * 0.84)); sleep(2)
-    return questions().isEmpty && onScreen().contains { $0.pid == pid && $0.layer == 0 } ? nil : "macOS jumped to another desktop"
+    for i in 1...5 {
+        click(point("fake")); guard asked(), let q = questions().first?.bounds else { return "no question, round \(i)" }
+        usleep(500_000); click(CGPoint(x: q.minX + q.width * 0.27, y: q.minY + q.height * 0.84))
+        guard wait(3, { questions().isEmpty }) else { return "the click on Cancel had no effect, round \(i)" }
+        guard onScreen().contains(where: { $0.pid == pid && $0.layer == 0 }) else { return "macOS jumped to another desktop, round \(i)" }
+    }
+    return nil
 }
 let display = sh(vdisplay, []); sleep(4)
 test("same desktop, second display", ["screen=1"]) {
