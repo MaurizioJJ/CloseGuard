@@ -28,8 +28,8 @@ protected app. Click **Close** to close it, or **Cancel** to keep it open.
 | | |
 | --- | --- |
 | Mac | Apple silicon or Intel |
-| macOS | 14 Sonoma or later. Only macOS 27 is tested. |
-| Permission | Accessibility |
+| macOS | 14 Sonoma or later. Real clicks are tested on 15, 26 and 27. |
+| Permission | Accessibility. New installs on macOS 27.3 or later: System & App Protection Override |
 | Disk space | About 1 MB |
 
 ## Install
@@ -40,9 +40,16 @@ protected app. Click **Close** to close it, or **Cancel** to keep it open.
 2. Open it from Applications. macOS says it cannot check the app, because the
    app is not notarized by Apple. Click **Done**, then open **System Settings ›
    Privacy & Security**, scroll down, and click **Open Anyway**.
-3. CloseGuard asks for **Accessibility** access. Open **System Settings ›
-   Privacy & Security › Accessibility** and turn on **CloseGuard**. CloseGuard
-   starts to work within 2 seconds. You do not need to open it again.
+3. CloseGuard needs your permission. Its window shows an orange box with the
+   steps until it works, and the menu-bar icon is a warning triangle:
+   - **macOS 27.2 and earlier:** open **System Settings › Privacy & Security ›
+     Accessibility** and turn on **CloseGuard**.
+   - **macOS 27.3 and later:** open **System Settings › Privacy & Security ›
+     System & App Protection Override**, click **+**, add **CloseGuard**, and
+     allow it for the apps you want to protect. If you gave permission before
+     you updated macOS, it stays.
+
+   CloseGuard starts to work within 2 seconds. You do not need to open it again.
 
 **Build from source instead** (needs the Xcode Command Line Tools,
 `xcode-select --install`):
@@ -69,17 +76,21 @@ bar tool (for example Bartender) hides the icon.
 3. **Open at login** starts CloseGuard with your Mac.
 4. **Info** shows a short help text. **Version** opens the releases page.
 
-When the question shows, CloseGuard hides its settings window. After your
-answer, the app you were using comes back to the front.
+The question opens on the desktop and the display of the window you are
+closing, also in full screen. **Option**-click the close button to close all
+windows of the app: CloseGuard asks once. As with any button, move the pointer
+away before you let go to cancel the click.
+
+If the permission is lost, the menu-bar icon turns into a warning triangle.
 
 ## How it works
 
 - CloseGuard watches left mouse clicks with a macOS event tap.
-- On each click, it asks the Accessibility API which element is under the
-  pointer. If the element is the close button of a protected app, CloseGuard
+- When you click in a window of a protected app, it asks the Accessibility API
+  which element is under the pointer. Clicks in other apps do not wait for this. If the element is the close button of a protected app, CloseGuard
   holds the click and asks you.
 - If you click **Close**, CloseGuard presses the close button for you.
-- If an app does not answer within 0.3 seconds, CloseGuard lets the click
+- If an app does not answer in time (at most 0.6 seconds), CloseGuard lets the click
   through, so a frozen app does not block your mouse.
 - **Privacy:** CloseGuard sends nothing over the network. It keeps no record
   of your clicks.
@@ -90,13 +101,16 @@ answer, the app you were using comes back to the front.
 | `Packaging/Info.plist` | App bundle settings |
 | `Scripts/package-app.sh` | Build, sign and install. `CLOSEGUARD_OUTPUT=<folder>` builds the download version. |
 | `Scripts/make-icon.swift` | Draws the app icon |
+| `Tests/run.sh` | Clicks real windows on GitHub's Macs, on every change |
+| `Tests/first-install.sh` | Shows on your Mac what a new user gets |
 
 ## Permissions after an update
 
 The download version is signed ad hoc, not with an Apple certificate. Each new
 version has a new signature, so macOS may forget the Accessibility permission:
 
-1. Open **System Settings › Privacy & Security › Accessibility**.
+1. Open **System Settings › Privacy & Security › Accessibility** (macOS 27.3 or
+   later: **System & App Protection Override**).
 2. Select **CloseGuard** and click **−** to remove it.
 3. Click **+** and add `/Applications/CloseGuard.app` again.
 
@@ -107,7 +121,8 @@ macOS may also ask again whether the app can run. Click **Open Anyway** in
 
 - The app: `/Applications/CloseGuard.app` (about 1 MB).
 - Your list of protected apps: `~/Library/Preferences/io.github.mauriziojj.closeguard.plist`.
-- A short log of starts: `~/Library/Logs/CloseGuard.log`.
+- A short log of starts, permission changes and errors, and of which app opened
+  CloseGuard again: `~/Library/Logs/CloseGuard.log`.
 - If you turn on **Open at login**, macOS lists it under **System Settings ›
   General › Login Items**.
 
