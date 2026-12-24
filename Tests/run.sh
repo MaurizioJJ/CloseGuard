@@ -10,6 +10,7 @@ db="/Library/Application Support/com.apple.TCC/TCC.db"; log=~/Library/Logs/Close
 mkdir -p shots
 
 CLOSEGUARD_OUTPUT="$work" "$src/Scripts/package-app.sh"
+rm -rf /Applications/CloseGuard.app; mv "$work/CloseGuard.app" /Applications/ # tccutil finds only installed apps
 t="$work/Target.app/Contents"; mkdir -p "$t/MacOS"
 swiftc -swift-version 5 Tests/target.swift -o "$t/MacOS/Target"
 plutil -create xml1 "$t/Info.plist"
@@ -25,7 +26,7 @@ grant() { # client, type (0 bundle ID, 1 path), value (2 allowed, 0 denied)
         sql "INSERT OR REPLACE INTO access(service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,indirect_object_code_identity,flags,last_modified) VALUES('kTCCService$s','$1',$2,$3,4,1,NULL,NULL,0,'UNUSED',NULL,0,$(date +%s));"
     done; }
 reload() { sudo launchctl stop com.apple.tccd || true; sleep 2; }
-start() { pkill -x CloseGuard || true; sleep 1; : > "$log"; open "$work/CloseGuard.app"; sleep 6; pid=$(pgrep -x CloseGuard); cat "$log"; }
+start() { pkill -x CloseGuard || true; sleep 1; : > "$log"; open /Applications/CloseGuard.app; sleep 6; pid=$(pgrep -x CloseGuard); cat "$log"; }
 
 sw_vers; csrutil status || true
 defaults write $id apps -array $tid
@@ -40,8 +41,7 @@ grant $id 0 2; reload; start
 "$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" || bad=1
 
 echo "== Permission taken away while running"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$work/CloseGuard.app"
-tccutil reset Accessibility $id || sudo tccutil reset Accessibility $id || grant $id 0 0 # like removing it in System Settings
+tccutil reset Accessibility $id || bad=1 # like removing it in System Settings
 tccutil reset PostEvent $id || true
 sleep 6
 grep -q 'working=false' "$log" && echo "PASS  lost permission is noticed" || { echo "FAIL  lost permission is noticed"; bad=1; }
