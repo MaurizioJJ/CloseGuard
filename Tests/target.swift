@@ -1,5 +1,5 @@
 // Test app: real windows whose state the driver reads from a JSON file.
-// Arguments: windows=N, screen=N, fullscreen, replace=<seconds>, state=<file>
+// Arguments: windows=N, screen=N, fullscreen, state=<file>
 import Cocoa
 
 func arg(_ k: String) -> String? {
@@ -20,9 +20,6 @@ final class Target: NSObject, NSApplicationDelegate {
             delays.append((ProcessInfo.processInfo.systemUptime - e.timestamp) * 1000); return e
         }
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in self.save() }
-        if let s = arg("replace").flatMap(Double.init) {
-            Timer.scheduledTimer(withTimeInterval: s, repeats: false) { _ in windows[0].close(); windows[0] = self.make(0) }
-        }
     }
     func make(_ i: Int) -> NSWindow {
         let screens = NSScreen.screens, f = screens[min(Int(arg("screen") ?? "0")!, screens.count - 1)].visibleFrame

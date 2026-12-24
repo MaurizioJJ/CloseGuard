@@ -40,7 +40,10 @@ grant $id 0 2; reload; start
 "$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" || bad=1
 
 echo "== Permission taken away while running"
-sudo tccutil reset Accessibility $id; sudo tccutil reset PostEvent $id || true; sleep 6
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$work/CloseGuard.app"
+tccutil reset Accessibility $id || sudo tccutil reset Accessibility $id || grant $id 0 0 # like removing it in System Settings
+tccutil reset PostEvent $id || true
+sleep 6
 grep -q 'working=false' "$log" && echo "PASS  lost permission is noticed" || { echo "FAIL  lost permission is noticed"; bad=1; }
 "$work/driver" "$work/Target.app" "$pid" "$work/vdisplay" "other clicks pass" || bad=1
 echo "== Permission given back"

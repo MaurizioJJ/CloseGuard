@@ -111,11 +111,6 @@ test("option click closes all", ["windows=3"]) {
     answer(enter)
     return wait { open() == 0 } ? nil : "\(open()) of 3 windows stayed open"
 }
-test("closed meanwhile is reported", ["replace=4"]) {
-    click(point("close")); guard asked() else { return "no question" }
-    sleep(5); answer(enter); sleep(1)
-    return open() == 0 || asked(2) ? nil : "nothing happened and nothing was said"
-}
 test("other clicks pass") {
     for _ in 0..<5 { click(point("plain")) }
     let d = (state()["delays"] as? [Double] ?? []).sorted()

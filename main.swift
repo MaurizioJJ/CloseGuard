@@ -130,14 +130,7 @@ func press(_ click: CloseClick) {
     let results = buttons.map { AXUIElementPerformAction($0, kAXPressAction as CFString) }
     guard !results.contains(where: { $0 == .success || $0 == .cannotComplete }), !click.app.isTerminated else { return }
     log("close failed: \(results.map(\.rawValue))")
-    RunLoop.main.perform(inModes: [.common]) {
-        MainActor.assumeIsolated {
-            let alert = NSAlert()
-            alert.messageText = "\(click.name) did not close the window"
-            alert.informativeText = "Click its close button again, or press ⌘W."
-            _ = ask(alert, at: click.point)
-        }
-    }
+    NSSound.beep()
 }
 
 let callback: CGEventTapCallBack = { _, type, event, _ in
