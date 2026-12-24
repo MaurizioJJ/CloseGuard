@@ -348,6 +348,11 @@ func processStart(_ pid: pid_t) -> Date? {
         m.addItem(.separator())
         m.addItem(withTitle: "Quit CloseGuard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = m
+        // An alert loads its picture through a system service, which can take long the first time:
+        // do that now, not while a click waits for the question.
+        let loading = Date()
+        _ = NSAlert()
+        log(String(format: "alert ready in %.1f s", Date().timeIntervalSince(loading)))
         checkGuard(prompt: true)
         showStatus()
         // Keep checking: at login the permission can arrive late, and it can be taken away at any time.

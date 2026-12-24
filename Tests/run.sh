@@ -52,7 +52,8 @@ works() {
 
 echo "== Permission given while it runs, like a new user does"
 grant $id 0 2; reload; works "starts by itself after permission"
-"$work/driver" "$work/Target.app" "$(pgrep -x CloseGuard)" "$work/vdisplay" || { bad=1; sample CloseGuard 1 2>/dev/null | grep -A95 'Call graph' | sed 's/^[ +|!:]*//' | cut -c1-150 || true; }
+"$work/driver" "$work/Target.app" "$(pgrep -x CloseGuard)" "$work/vdisplay" || { bad=1; sample CloseGuard 1 2>/dev/null | grep -A95 'Call graph' | sed 's/^[ +|!:]*//' | cut -c1-150 || true
+    sudo sample iconservicesagent 1 2>/dev/null | grep -A60 'Call graph' | sed 's/^[ +|!:]*//' | cut -c1-150 || true; }
 
 echo "== Permission taken away while running"
 tccutil reset Accessibility $id || bad=1 # like removing it in System Settings
